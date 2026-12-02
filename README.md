@@ -19,11 +19,13 @@ Update later with `git -C ~/.config/opencode/skills/generate-video pull`.
 
 ## Configure
 
-Needs an Azure AI Foundry / Azure OpenAI **Sora 2** deployment. Provide via env:
+Needs an Azure AI Foundry / Azure OpenAI **Sora 2** deployment, and the Azure CLI signed
+in (`az login`) as an identity with the **Cognitive Services User** role on that resource.
+The script authenticates with a Microsoft Entra ID token from `az account get-access-token`
+(refreshed during long jobs); API keys are not used. Configure via env:
 
 | Variable | Required | Default |
 |---|---|---|
-| `AZURE_OPENAI_API_KEY` | ✅ | — |
 | `AZURE_OPENAI_VIDEO_ENDPOINT` | — | `https://<your-resource>.openai.azure.com/` |
 | `AZURE_OPENAI_VIDEO_DEPLOYMENT` | — | `sora-2` |
 | `AZURE_OPENAI_VIDEO_API_VERSION` | — | `preview` |
@@ -31,7 +33,7 @@ Needs an Azure AI Foundry / Azure OpenAI **Sora 2** deployment. Provide via env:
 The script also auto-loads variables from `~/ai-models-out/foundry.env` if present.
 Note: Sora is served on the **`*.openai.azure.com`** host, not `*.cognitiveservices.azure.com`
 — if you only set `AZURE_OPENAI_ENDPOINT`, its host is swapped automatically.
-**Never commit your API key**; this repo contains no credentials.
+This repo contains no credentials.
 
 ## Usage
 

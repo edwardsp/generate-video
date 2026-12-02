@@ -12,8 +12,10 @@ Options:
   --seconds, -n   Clip length in seconds: 4 (default), 8, or 12
   --timeout, -t   Max seconds to wait for the job (default 900)
 
-Credentials/config (env, with sensible defaults):
-  AZURE_OPENAI_API_KEY               required (auto-sourced from ~/ai-models-out/foundry.env)
+Authentication: Microsoft Entra ID token from the signed-in Azure CLI (`az login`);
+the identity needs Cognitive Services User (or Foundry User) on the resource. No API key.
+
+Config (env, auto-sourced from ~/ai-models-out/foundry.env, with sensible defaults):
   AZURE_OPENAI_VIDEO_ENDPOINT        default https://paul-ai-models.openai.azure.com/
                                      (Sora lives on the openai.azure.com host; if only
                                      AZURE_OPENAI_ENDPOINT is set, its host is swapped in)
@@ -24,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -31,6 +34,26 @@ import urllib.error
 
 FOUNDRY_ENV = os.path.expanduser("~/ai-models-out/foundry.env")
 TERMINAL = ("succeeded", "completed", "failed", "cancelled")
+TOKEN_RESOURCE = "https://cognitiveservices.azure.com"
+_token = {"value": "", "expires_on": 0.0}
+
+
+def get_token():
+    """Return a cached Microsoft Entra ID token from the Azure CLI, refreshed near expiry."""
+    if time.time() < _token["expires_on"] - 300:
+        return _token["value"]
+    cmd = ["az", "account", "get-access-token", "--resource", TOKEN_RESOURCE,
+           "--query", "{token:accessToken,expires_on:expires_on}", "--output", "json"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        sys.exit(f"ERROR: could not run the Azure CLI (az) for an Entra ID token: {e}")
+    if result.returncode != 0:
+        sys.exit("ERROR: could not get an Entra ID token from the Azure CLI; run 'az login'.\n"
+                 + result.stderr.strip())
+    data = json.loads(result.stdout)
+    _token["value"], _token["expires_on"] = data["token"], float(data["expires_on"])
+    return _token["value"]
 
 
 def load_env_file(path):
@@ -70,11 +93,11 @@ def parse_args(argv):
     return a
 
 
-def http_json(url, key, method="GET", body=None):
+def http_json(url, method="GET", body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         url, data=data,
-        headers={"api-key": key, "Content-Type": "application/json"},
+        headers={"Authorization": f"Bearer {get_token()}", "Content-Type": "application/json"},
         method=method,
     )
     try:
@@ -86,8 +109,8 @@ def http_json(url, key, method="GET", body=None):
         sys.exit(f"ERROR: could not reach endpoint: {e.reason}")
 
 
-def http_bytes(url, key):
-    req = urllib.request.Request(url, headers={"api-key": key})
+def http_bytes(url):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {get_token()}"})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             return resp.read()
@@ -103,7 +126,7 @@ def guess_mime(path):
             ".png": "image/png", ".webp": "image/webp"}.get(ext, "application/octet-stream")
 
 
-def http_multipart(url, key, fields, filename, filedata, filemime):
+def http_multipart(url, fields, filename, filedata, filemime):
     boundary = "----agencyLazyVideo" + os.urandom(12).hex()
     body = bytearray()
     for k, v in fields.items():
@@ -116,7 +139,8 @@ def http_multipart(url, key, fields, filename, filedata, filemime):
     body += f"--{boundary}--\r\n".encode()
     req = urllib.request.Request(
         url, data=bytes(body),
-        headers={"api-key": key, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        headers={"Authorization": f"Bearer {get_token()}",
+                 "Content-Type": f"multipart/form-data; boundary={boundary}"},
         method="POST",
     )
     try:
@@ -131,10 +155,6 @@ def http_multipart(url, key, fields, filename, filedata, filemime):
 def main(argv):
     args = parse_args(argv)
     load_env_file(FOUNDRY_ENV)
-
-    key = os.environ.get("AZURE_OPENAI_API_KEY")
-    if not key:
-        sys.exit("ERROR: AZURE_OPENAI_API_KEY not set (and not found in %s)" % FOUNDRY_ENV)
 
     video_endpoint = os.environ.get("AZURE_OPENAI_VIDEO_ENDPOINT")
     if not video_endpoint:
@@ -153,17 +173,17 @@ def main(argv):
         with open(args.image, "rb") as fh:
             img = fh.read()
         job = http_multipart(
-            create_url, key,
+            create_url,
             {"model": deployment, "prompt": args.prompt, "seconds": str(args.seconds), "size": size},
             os.path.basename(args.image), img, guess_mime(args.image),
         )
         mode = f"image->video from {os.path.basename(args.image)}"
     elif args.remix:
         remix_url = f"{endpoint}/openai/v1/videos/{args.remix}/remix?api-version={api_version}"
-        job = http_json(remix_url, key, method="POST", body={"prompt": args.prompt})
+        job = http_json(remix_url, method="POST", body={"prompt": args.prompt})
         mode = f"remix of {args.remix}"
     else:
-        job = http_json(create_url, key, method="POST", body={
+        job = http_json(create_url, method="POST", body={
             "model": deployment, "prompt": args.prompt,
             "seconds": str(args.seconds), "size": size,
         })
@@ -182,7 +202,7 @@ def main(argv):
         if time.time() > deadline:
             sys.exit(f"ERROR: timed out after {args.timeout}s (last status: {status})")
         time.sleep(6)
-        info = http_json(status_url, key)
+        info = http_json(status_url)
         new = info.get("status")
         if new != status:
             extra = f" ({info.get('progress')}%)" if info.get("progress") else ""
@@ -194,7 +214,7 @@ def main(argv):
         sys.exit(f"ERROR: job {status}: {err}")
 
     video_url = f"{endpoint}/openai/v1/videos/{job_id}/content?api-version={api_version}"
-    content = http_bytes(video_url, key)
+    content = http_bytes(video_url)
 
     out = os.path.abspath(os.path.expanduser(args.out))
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)

@@ -20,8 +20,9 @@ Two things are always needed: **a prompt** and **an output filename**.
 
 ## Prerequisites
 
-- `AZURE_OPENAI_API_KEY` in the environment. It is auto-loaded from
-  `~/ai-models-out/foundry.env` if not already set, so this normally just works.
+- Azure CLI signed in (`az login`) as an identity with Cognitive Services User or
+  Foundry User on `paul-ai-models`. The script authenticates with a Microsoft Entra ID
+  token from `az account get-access-token`; no API key is used.
 - The `sora-2` deployment on `paul-ai-models` (already provisioned).
 
 ## How to run
